@@ -43,6 +43,9 @@ Useful commands:
 ./bin/jtroubleshoot status
 ```
 
+To run on your own Claude subscription through the Claude Code CLI instead of an API key, see
+[contrib/claude-code](contrib/claude-code/README.md).
+
 ## Usage
 
 Main command:
