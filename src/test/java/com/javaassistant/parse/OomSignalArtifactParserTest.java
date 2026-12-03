@@ -8,6 +8,8 @@ import com.javaassistant.diagnostics.ArtifactType;
 import com.javaassistant.diagnostics.InputArtifact;
 import com.javaassistant.ingest.ArtifactLoader;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -19,7 +21,23 @@ class OomSignalArtifactParserTest {
 
     @Test
     void parsesKernelOomKillIntoStructuredData() throws Exception {
-        var parsed = parser.parse(loader.load(Path.of("samples/kernel_oom_kill.log")));
+        // Kernel log times carry no year and no zone: the parser takes the year from the time the artifact
+        // was discovered and reads the time in the default zone. The test fixes the first and derives the
+        // expected instant from the second, so it passes in any zone and in any year.
+        InputArtifact loaded = loader.load(Path.of("samples/kernel_oom_kill.log"));
+        ArtifactMetadata metadata = loaded.metadata();
+        var parsed = parser.parse(new InputArtifact(
+            loaded.type(),
+            new ArtifactMetadata(
+                metadata.sourcePath(),
+                metadata.displayName(),
+                metadata.contentLength(),
+                LocalDateTime.of(2026, 3, 31, 9, 0),
+                metadata.attributes()
+            ),
+            loaded.content()
+        ));
+        String killedAt = LocalDateTime.of(2026, 3, 30, 11, 42, 13).atZone(ZoneId.systemDefault()).toInstant().toString();
 
         @SuppressWarnings("unchecked")
         Map<String, Object> summary = (Map<String, Object>) parsed.extractedData().get("summary");
@@ -29,12 +47,12 @@ class OomSignalArtifactParserTest {
         assertEquals(1L, ((Number) summary.get("kernelOomKillCount")).longValue());
         assertEquals(1L, ((Number) summary.get("kernelContextCount")).longValue());
         assertEquals(1L, ((Number) summary.get("kernelMemcgCount")).longValue());
-        assertEquals("2026-03-30T18:42:13Z", summary.get("earliestAbsoluteEventTime"));
-        assertEquals("2026-03-30T18:42:13Z", summary.get("latestAbsoluteEventTime"));
+        assertEquals(killedAt, summary.get("earliestAbsoluteEventTime"));
+        assertEquals(killedAt, summary.get("latestAbsoluteEventTime"));
         assertTrue(((List<?>) summary.get("processNames")).contains("java"));
         assertTrue(((List<?>) summary.get("sourceKinds")).contains("kernel-log"));
         assertTrue(kernelEvents.stream().anyMatch(event -> Boolean.TRUE.equals(event.get("killedProcessLine"))));
-        assertTrue(kernelEvents.stream().allMatch(event -> "2026-03-30T18:42:13Z".equals(event.get("eventTime"))));
+        assertTrue(kernelEvents.stream().allMatch(event -> killedAt.equals(event.get("eventTime"))));
         assertTrue(parsed.evidence().stream().anyMatch(evidence -> evidence.id().equals("oom-signal-kernel-event")));
         assertTrue(parsed.evidence().stream().anyMatch(evidence -> evidence.id().equals("oom-signal-kernel-context")));
     }

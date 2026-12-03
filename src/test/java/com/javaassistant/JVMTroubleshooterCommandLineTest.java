@@ -172,6 +172,49 @@ class JVMTroubleshooterCommandLineTest {
     }
 
     @Test
+    void topLevelProviderOverrideKeepsTheSavedModelOfThatProvider() throws Exception {
+        Path configFile = newConfigFile();
+        Files.writeString(
+            configFile,
+            """
+                {
+                  "provider": "oci",
+                  "model": "xai.grok-4"
+                }
+                """,
+            StandardCharsets.UTF_8
+        );
+
+        CommandResult result = runCommand(configFile, "--provider", "oci", "status");
+
+        assertEquals(0, result.exitCode());
+        assertTrue(result.output().contains("Provider: OCI Generative AI (oci)"));
+        // The built-in OCI default starts with the same text, so the whole line is compared.
+        assertTrue(result.output().lines().anyMatch(line -> line.strip().equals("Model: xai.grok-4")));
+    }
+
+    @Test
+    void topLevelProviderOverrideDoesNotCarryTheSavedModelToAnotherProvider() throws Exception {
+        Path configFile = newConfigFile();
+        Files.writeString(
+            configFile,
+            """
+                {
+                  "provider": "oci",
+                  "model": "xai.grok-4"
+                }
+                """,
+            StandardCharsets.UTF_8
+        );
+
+        CommandResult result = runCommand(configFile, "--provider", "ollama", "status");
+
+        assertEquals(0, result.exitCode());
+        assertTrue(result.output().contains("Provider: Ollama (ollama)"));
+        assertTrue(!result.output().contains("Model: xai.grok-4"));
+    }
+
+    @Test
     void helpCanUseProviderOverrideWithoutInitializingTheProvider() {
         CommandResult result = runCommand("--provider", "oci", "help");
 
