@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Runs jtroubleshoot with its AI answered by the Claude Code CLI on this machine, signed in with your own Claude
+# subscription. Starts claude-bridge.mjs for the run, points the Anthropic provider at it through a private env
+# file (ENV_FILE, which replaces jtroubleshoot.env for this run), runs jtroubleshoot and stops the bridge
+# afterwards, printing what the run used. Arguments go to jtroubleshoot unchanged:
+#   contrib/claude-code/jtroubleshoot-claude status
+#   contrib/claude-code/jtroubleshoot-claude analyze samples/thread_dump_deadlock.txt
+#   contrib/claude-code/jtroubleshoot-claude --model opus analyze gc.log nmt.txt pmap.txt
+# Environment: JTROUBLESHOOT_LAUNCHER (default: bin/jtroubleshoot of this checkout), ANTHROPIC_MODEL_NAME
+# (model without --model, default sonnet) and JTROUBLESHOOT_CLAUDE_EFFORT (low|medium|high|xhigh|max).
+set -euo pipefail
+
+script_dir() {
+  local source="${BASH_SOURCE[0]}" dir
+  while [[ -L "$source" ]]; do
+    dir="$(cd -P -- "$(dirname -- "$source")" && pwd)"
+    source="$(readlink -- "$source")"
+    [[ "$source" == /* ]] || source="$dir/$source"
+  done
+  cd -P -- "$(dirname -- "$source")" && pwd
+}
+SCRIPT_DIR="$(script_dir)"
+LAUNCHER="${JTROUBLESHOOT_LAUNCHER:-$(cd -P -- "$SCRIPT_DIR/../.." && pwd)/bin/jtroubleshoot}"
+MODEL="${ANTHROPIC_MODEL_NAME:-sonnet}"
+
+fail() {
+  echo "jtroubleshoot-claude: $*" >&2
+  exit 3
+}
+
+[[ -x "$LAUNCHER" ]] || fail "no jtroubleshoot launcher at $LAUNCHER; set JTROUBLESHOOT_LAUNCHER"
+command -v node >/dev/null || fail "Node.js 20 or newer is required for the bridge"
+command -v claude >/dev/null || fail "the Claude Code CLI (claude) is required, signed in with your Claude subscription"
+case "$MODEL" in
+  *$'\n'* | *$'\r'*) fail "ANTHROPIC_MODEL_NAME must be a single model name" ;;
+esac
+
+# jtroubleshoot reads --provider and --model before the command; the provider is this launcher's.
+for ((i = 1; i <= $#; i += 2)); do
+  case "${!i}" in
+    --provider) fail "this launcher always uses the Anthropic provider through the bridge; run $LAUNCHER for another provider" ;;
+    --model) ;;
+    *) break ;;
+  esac
+done
+
+umask 077
+run_dir="$(mktemp -d "${TMPDIR:-/tmp}/jtroubleshoot-claude.XXXXXX")"
+bridge_pid=""
+cleanup() {
+  local status=$?
+  if [[ -n "$bridge_pid" ]]; then
+    kill "$bridge_pid" 2>/dev/null || true
+    wait "$bridge_pid" 2>/dev/null || true
+  fi
+  node "$SCRIPT_DIR/claude-bridge.mjs" --summary "$run_dir/bridge.jsonl" >&2 || true
+  rm -rf "$run_dir"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$run_dir/token"
+bridge_args=(--token-file "$run_dir/token" --port-file "$run_dir/port" --log "$run_dir/bridge.jsonl")
+[[ -n "${JTROUBLESHOOT_CLAUDE_EFFORT:-}" ]] && bridge_args+=(--effort "$JTROUBLESHOOT_CLAUDE_EFFORT")
+node "$SCRIPT_DIR/claude-bridge.mjs" "${bridge_args[@]}" &
+bridge_pid=$!
+for _ in $(seq 1 100); do
+  [[ -s "$run_dir/port" ]] && break
+  kill -0 "$bridge_pid" 2>/dev/null || fail "the bridge did not start"
+  sleep 0.1
+done
+[[ -s "$run_dir/port" ]] || fail "the bridge did not report its port"
+
+{
+  printf 'ANTHROPIC_API_KEY=%s\n' "$(cat "$run_dir/token")"
+  printf 'ANTHROPIC_BASE_URL=http://127.0.0.1:%s/v1/\n' "$(cat "$run_dir/port")"
+  printf 'ANTHROPIC_MODEL_NAME=%s\n' "$MODEL"
+} > "$run_dir/jtroubleshoot.env"
+
+set +e
+ENV_FILE="$run_dir/jtroubleshoot.env" "$LAUNCHER" --provider anthropic "$@"
+status=$?
+set -e
+exit "$status"
