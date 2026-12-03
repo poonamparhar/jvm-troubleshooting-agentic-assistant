@@ -136,7 +136,11 @@ public class JVMTroubleshooter {
         }
 
         String selectedProviderId = overrideProviderId != null ? overrideProviderId : currentProviderId;
-        String selectedModelOverride = overrideModel;
+        // --provider alone keeps the model already selected for that provider, such as the saved one. A model
+        // belongs to its provider, so switching to another provider without --model uses that provider's default.
+        String selectedModelOverride = overrideModel != null || !Objects.equals(selectedProviderId, currentProviderId)
+            ? overrideModel
+            : currentModelOverride;
 
         if (!Objects.equals(currentProviderId, selectedProviderId) || !Objects.equals(currentModelOverride, selectedModelOverride)) {
             currentProviderId = selectedProviderId;
